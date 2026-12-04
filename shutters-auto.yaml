@@ -4,8 +4,9 @@ blueprint:
     Open a closed shutter at the configured open time. Close it at the
     configured close time, or at sunset when sunset is earlier. An open window
     opens a closed shutter and keeps it open until the window closes, then
-    closes it again. Opening never changes a shutter that is already partly or
-    fully open.
+    closes it again. If closing time arrives while the window is open, the
+    shutter closes when the window shuts. Opening never changes a shutter that
+    is already partly or fully open.
   domain: automation
   homeassistant:
     min_version: "2024.10.0"
@@ -81,10 +82,10 @@ actions:
       - conditions:
           - condition: template
             value_template: "{{ window_entity != '' and is_state(window_entity, 'on') }}"
-        sequence:
           - condition: state
             entity_id: !input cover_entity
             state: "closed"
+        sequence:
           - action: cover.open_cover
             target:
               entity_id: !input cover_entity
@@ -115,6 +116,15 @@ actions:
                    and (next_setting is none or as_local(next_setting).date() == now().date()))
                  or (trigger.id == 'sunset' and now() < today_at(close_time)) }}
         sequence:
+          # Keep the close pending if the window is open when it is due.
+          - if:
+              - condition: template
+                value_template: "{{ window_entity != '' and is_state(window_entity, 'on') }}"
+            then:
+              - wait_template: "{{ is_state(window_entity, 'off') }}"
+          - condition: state
+            entity_id: !input killswitch
+            state: "on"
           - condition: template
             value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
           - action: cover.close_cover
