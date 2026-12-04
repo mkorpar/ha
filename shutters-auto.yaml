@@ -43,6 +43,12 @@ blueprint:
       default: "21:00:00"
       selector:
         time: {}
+    close_conditions:
+      name: Close conditions (optional)
+      description: All configured conditions must pass before any automatic close. Leave empty to allow closing under the usual rules.
+      default: []
+      selector:
+        condition: {}
     window_entity:
       name: Window opening sensor (optional)
       description: A binary sensor that is on when the window is open.
@@ -115,6 +121,8 @@ actions:
             entity_id: !input killswitch
             state: "on"
             match: all
+          - condition: and
+            conditions: !input close_conditions
           - action: cover.close_cover
             target:
               entity_id: !input cover_entity
@@ -150,6 +158,8 @@ actions:
             match: all
           - condition: template
             value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
+          - condition: and
+            conditions: !input close_conditions
           - action: cover.close_cover
             target:
               entity_id: !input cover_entity
@@ -177,6 +187,8 @@ actions:
                     target:
                       entity_id: !input cover_entity
             default:
+              - condition: and
+                conditions: !input close_conditions
               - action: cover.close_cover
                 target:
                   entity_id: !input cover_entity
