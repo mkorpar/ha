@@ -161,7 +161,9 @@ actions:
       - conditions:
           - condition: template
             value_template: >-
-              {{ trigger.id == 'close_time'
+              {% set next_setting = as_datetime(state_attr('sun.sun', 'next_setting'), none) %}
+              {{ (trigger.id == 'close_time'
+                   and (next_setting is none or as_local(next_setting).date() == now().date()))
                  or (trigger.id == 'sunset' and now() < today_at(close_time)) }}
         sequence:
           - condition: template
