@@ -5,7 +5,7 @@ blueprint:
     configured close time, or at sunset when sunset is earlier. An open window
     opens a closed shutter and keeps it open until the window closes, then
     closes it again. Opening never changes a shutter that is already partly or
-    fully open. Optional yearly date ranges restrict all actions.
+    fully open.
   domain: automation
   homeassistant:
     min_version: "2024.10.0"
@@ -43,30 +43,10 @@ blueprint:
         entity:
           filter:
             - domain: binary_sensor
-    active_date_ranges:
-      name: Active date ranges (optional)
-      description: |-
-        Enter a YAML list of yearly date ranges using quoted MM-DD values.
-        Boundaries are inclusive. The automation runs if any range matches.
-        A range with start later than end crosses New Year.
-        An empty list ([]) allows all dates. Omit start for January 1 or
-        end for December 31. February 29 matches only in leap years.
-        Example:
-        ```yaml
-        - start: "01-01"
-          end: "03-31"
-        - start: "10-01"
-          end: "12-31"
-        ```
-      default: []
-      selector:
-        object: {}
-
 trigger_variables:
   window_entity: !input window_entity
 
 variables:
-  active_date_ranges: !input active_date_ranges
   open_time: !input open_time
   close_time: !input close_time
   window_entity: !input window_entity
@@ -85,9 +65,6 @@ triggers:
     entity_id: !input killswitch
     to: "on"
     id: enabled
-  - trigger: time
-    at: "00:00:00"
-    id: date_changed
   - trigger: homeassistant
     event: start
     id: startup
@@ -99,32 +76,6 @@ actions:
   - condition: state
     entity_id: !input killswitch
     state: "on"
-  - condition: template
-    value_template: &active_date >-
-      {% set today = now().strftime('%m-%d') %}
-      {% set ns = namespace(active=false) %}
-      {% if active_date_ranges is sequence
-            and active_date_ranges is not string
-            and active_date_ranges is not mapping %}
-        {% if active_date_ranges | length == 0 %}
-          {% set ns.active = true %}
-        {% endif %}
-        {% for period in active_date_ranges if period is mapping %}
-          {% set start = period.get('start') or '01-01' %}
-          {% set end = period.get('end') or '12-31' %}
-          {% set parsed_start = strptime('2000-' ~ (start | string), '%Y-%m-%d', none) %}
-          {% set parsed_end = strptime('2000-' ~ (end | string), '%Y-%m-%d', none) %}
-          {% if parsed_start is not none and parsed_end is not none %}
-            {% set first = parsed_start.strftime('%m-%d') %}
-            {% set last = parsed_end.strftime('%m-%d') %}
-            {% if (first <= last and first <= today <= last)
-                  or (first > last and (today >= first or today <= last)) %}
-              {% set ns.active = true %}
-            {% endif %}
-          {% endif %}
-        {% endfor %}
-      {% endif %}
-      {{ ns.active }}
   - choose:
       # Only a closed shutter creates a temporary opening to undo later.
       - conditions:
@@ -141,8 +92,6 @@ actions:
           - condition: state
             entity_id: !input killswitch
             state: "on"
-          - condition: template
-            value_template: *active_date
           - action: cover.close_cover
             target:
               entity_id: !input cover_entity
@@ -171,10 +120,10 @@ actions:
           - action: cover.close_cover
             target:
               entity_id: !input cover_entity
-      # Reconcile the current period after startup, enabling, or a date change.
+      # Reconcile the current period after startup or enabling.
       - conditions:
           - condition: template
-            value_template: "{{ trigger.id in ['enabled', 'startup', 'date_changed'] }}"
+            value_template: "{{ trigger.id in ['enabled', 'startup'] }}"
         sequence:
           - condition: template
             value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
