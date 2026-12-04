@@ -1,7 +1,7 @@
 blueprint:
   name: Shutter times with sunset and window protection
   description: >-
-    Open a closed shutter at the configured open time. Close it at the
+    Open a closed shutter at the configured weekday or weekend time. Close it at the
     configured close time, or at sunset when sunset is earlier. An open window
     opens a closed shutter and keeps it open until the window closes, then
     closes it again. If closing time arrives while the window is open, the
@@ -27,7 +27,13 @@ blueprint:
             - domain: cover
     open_time:
       name: Open time
-      description: Daily time to open the shutter if it is closed.
+      description: Monday to Friday opening time for a closed shutter.
+      default: "07:00:00"
+      selector:
+        time: {}
+    weekend_open_time:
+      name: Weekend open time
+      description: Saturday and Sunday opening time for a closed shutter.
       default: "07:00:00"
       selector:
         time: {}
@@ -51,6 +57,7 @@ trigger_variables:
 variables:
   enable_helpers: !input killswitch
   open_time: !input open_time
+  weekend_open_time: !input weekend_open_time
   close_time: !input close_time
   window_entity: !input window_entity
 
@@ -58,6 +65,9 @@ triggers:
   - trigger: time
     at: !input open_time
     id: open_time
+  - trigger: time
+    at: !input weekend_open_time
+    id: weekend_open_time
   - trigger: time
     at: !input close_time
     id: close_time
@@ -76,6 +86,12 @@ triggers:
     id: window_open
 
 actions:
+  # Ignore the unused opening trigger before checking the window.
+  - condition: template
+    value_template: >-
+      {% set event = trigger.id | default('') if trigger is defined else '' %}
+      {{ (event != 'open_time' or trigger.now.weekday() < 5)
+         and (event != 'weekend_open_time' or trigger.now.weekday() >= 5) }}
   - condition: template
     value_template: "{{ enable_helpers | length > 0 }}"
   - condition: state
@@ -104,7 +120,7 @@ actions:
               entity_id: !input cover_entity
       - conditions:
           - condition: template
-            value_template: "{{ trigger.id == 'open_time' }}"
+            value_template: "{{ trigger.id in ['open_time', 'weekend_open_time'] }}"
         sequence:
           - condition: template
             value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
@@ -146,8 +162,9 @@ actions:
             value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
           - variables:
               should_open: >-
+                {% set opening_time = weekend_open_time if now().weekday() >= 5 else open_time %}
                 {% set next_setting = as_datetime(state_attr('sun.sun', 'next_setting'), none) %}
-                {{ now() >= today_at(open_time)
+                {{ now() >= today_at(opening_time)
                    and now() < today_at(close_time)
                    and (next_setting is none or as_local(next_setting).date() == now().date()) }}
           - choose:
