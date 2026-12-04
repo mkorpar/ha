@@ -13,9 +13,10 @@ blueprint:
   input:
     killswitch:
       name: Automation enabled
-      description: An input_boolean helper. Off blocks all shutter actions.
+      description: Select one or more input_boolean helpers. Every selected helper must be on for the shutter to move.
       selector:
         entity:
+          multiple: true
           filter:
             - domain: input_boolean
     cover_entity:
@@ -48,6 +49,7 @@ trigger_variables:
   window_entity: !input window_entity
 
 variables:
+  enable_helpers: !input killswitch
   open_time: !input open_time
   close_time: !input close_time
   window_entity: !input window_entity
@@ -74,9 +76,12 @@ triggers:
     id: window_open
 
 actions:
+  - condition: template
+    value_template: "{{ enable_helpers | length > 0 }}"
   - condition: state
     entity_id: !input killswitch
     state: "on"
+    match: all
   - choose:
       # Only a closed shutter creates a temporary opening to undo later.
       - conditions:
@@ -93,6 +98,7 @@ actions:
           - condition: state
             entity_id: !input killswitch
             state: "on"
+            match: all
           - action: cover.close_cover
             target:
               entity_id: !input cover_entity
@@ -125,6 +131,7 @@ actions:
           - condition: state
             entity_id: !input killswitch
             state: "on"
+            match: all
           - condition: template
             value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
           - action: cover.close_cover
