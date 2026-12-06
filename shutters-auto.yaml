@@ -2,7 +2,7 @@ blueprint:
   name: Shutter times with sunset and window protection
   description: >-
     Open a closed shutter at the configured weekday or weekend time. Close it at the
-    configured close time, or at sunset when sunset is earlier. An open window
+    configured close time, or at sunset when enabled and earlier. An open window
     opens a closed shutter and keeps it open until the window closes, then
     closes it again. If closing time arrives while the window is open, the
     shutter closes when the window shuts. Opening never changes a shutter that
@@ -39,10 +39,16 @@ blueprint:
         time: {}
     close_time:
       name: Close time
-      description: Daily latest closing time. Sunset closes it earlier when applicable.
+      description: Daily closing time. The Close at sunset option can bring it forward.
       default: "21:00:00"
       selector:
         time: {}
+    close_at_sunset:
+      name: Close at sunset
+      description: Close at sunset if it is earlier than the configured close time.
+      default: true
+      selector:
+        boolean: {}
     close_conditions:
       name: Close conditions (optional)
       description: All configured conditions must pass before any automatic close. Leave empty to allow closing under the usual rules.
@@ -65,6 +71,7 @@ variables:
   open_time: !input open_time
   weekend_open_time: !input weekend_open_time
   close_time: !input close_time
+  close_at_sunset: !input close_at_sunset
   window_entity: !input window_entity
 
 triggers:
@@ -92,12 +99,13 @@ triggers:
     id: window_open
 
 actions:
-  # Ignore the unused opening trigger before checking the window.
+  # Ignore opening triggers for the wrong day and sunset when disabled.
   - condition: template
     value_template: >-
       {% set event = trigger.id | default('') if trigger is defined else '' %}
       {{ (event != 'open_time' or trigger.now.weekday() < 5)
-         and (event != 'weekend_open_time' or trigger.now.weekday() >= 5) }}
+         and (event != 'weekend_open_time' or trigger.now.weekday() >= 5)
+         and (event != 'sunset' or close_at_sunset) }}
   - condition: template
     value_template: "{{ enable_helpers | length > 0 }}"
   - condition: state
@@ -143,7 +151,8 @@ actions:
             value_template: >-
               {% set next_setting = as_datetime(state_attr('sun.sun', 'next_setting'), none) %}
               {{ (trigger.id == 'close_time'
-                   and (next_setting is none or as_local(next_setting).date() == now().date()))
+                   and (not close_at_sunset or next_setting is none
+                        or as_local(next_setting).date() == now().date()))
                  or (trigger.id == 'sunset' and now() < today_at(close_time)) }}
         sequence:
           # Keep the close pending if the window is open when it is due.
@@ -176,7 +185,8 @@ actions:
                 {% set next_setting = as_datetime(state_attr('sun.sun', 'next_setting'), none) %}
                 {{ now() >= today_at(opening_time)
                    and now() < today_at(close_time)
-                   and (next_setting is none or as_local(next_setting).date() == now().date()) }}
+                   and (not close_at_sunset or next_setting is none
+                        or as_local(next_setting).date() == now().date()) }}
           - choose:
               - conditions: "{{ should_open }}"
                 sequence:
