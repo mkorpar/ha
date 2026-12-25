@@ -3,10 +3,9 @@ blueprint:
   description: >-
     Open a closed shutter at the configured weekday or weekend time. Close it at the
     configured close time, or at sunset when enabled and earlier. An open window
-    opens a closed shutter and keeps it open until the window closes, then
-    closes it again. If closing time arrives while the window is open, the
-    shutter closes when the window shuts. Opening never changes a shutter that
-    is already partly or fully open.
+    opens a closed shutter or reverses a closing shutter. Overnight, shutting
+    the window requests a close even if the shutter is still opening.
+    During the day, only temporary window openings are undone.
   domain: automation
   homeassistant:
     min_version: "2024.10.0"
@@ -73,6 +72,12 @@ variables:
   close_time: !input close_time
   close_at_sunset: !input close_at_sunset
   window_entity: !input window_entity
+  opening_time: "{{ weekend_open_time if now().weekday() >= 5 else open_time }}"
+  sunset_passed: >-
+    {% set setting = as_datetime(state_attr('sun.sun', 'next_setting'), none) %}
+    {{ close_at_sunset and setting is not none and as_local(setting).date() > now().date() }}
+  overnight: >-
+    {{ now() < today_at(opening_time) or now() >= today_at(close_time) or sunset_passed }}
 
 triggers:
   - trigger: time
@@ -97,15 +102,31 @@ triggers:
   - trigger: template
     value_template: "{{ window_entity != '' and is_state(window_entity, 'on') }}"
     id: window_open
+  - trigger: template
+    value_template: "{{ window_entity != '' and is_state(window_entity, 'off') }}"
+    id: window_closed
+  # Catch a close that starts just after the window sensor turns on.
+  - trigger: state
+    entity_id: !input cover_entity
+    to:
+      - "closing"
+      - "closed"
+    id: shutter_descending
 
-actions:
-  # Ignore opening triggers for the wrong day and sunset when disabled.
+# Filter unrelated events before they can interrupt a daytime window wait.
+conditions:
   - condition: template
     value_template: >-
       {% set event = trigger.id | default('') if trigger is defined else '' %}
       {{ (event != 'open_time' or trigger.now.weekday() < 5)
          and (event != 'weekend_open_time' or trigger.now.weekday() >= 5)
-         and (event != 'sunset' or close_at_sunset) }}
+         and (event != 'sunset' or (close_at_sunset and now() < today_at(close_time)))
+         and (event != 'close_time' or not sunset_passed)
+         and (event != 'window_closed' or overnight)
+         and (event != 'shutter_descending' or
+              (window_entity != '' and is_state(window_entity, 'on'))) }}
+
+actions:
   - condition: template
     value_template: "{{ enable_helpers | length > 0 }}"
   - condition: state
@@ -113,95 +134,47 @@ actions:
     state: "on"
     match: all
   - choose:
-      # Only a closed shutter creates a temporary opening to undo later.
-      - conditions:
-          - condition: template
-            value_template: "{{ window_entity != '' and is_state(window_entity, 'on') }}"
+      - conditions: "{{ window_entity != '' and is_state(window_entity, 'on') }}"
+        sequence:
           - condition: state
             entity_id: !input cover_entity
-            state: "closed"
-        sequence:
+            state:
+              - "closed"
+              - "closing"
           - action: cover.open_cover
             target:
               entity_id: !input cover_entity
+          # Overnight the window_closed trigger handles closing independently.
+          - condition: template
+            value_template: "{{ not overnight and trigger.id != 'sunset' }}"
           - wait_template: "{{ is_state(window_entity, 'off') }}"
-          - condition: state
-            entity_id: !input killswitch
-            state: "on"
-            match: all
-          - condition: and
-            conditions: !input close_conditions
-          - action: cover.close_cover
-            target:
-              entity_id: !input cover_entity
-      - conditions:
-          - condition: template
-            value_template: "{{ trigger.id in ['open_time', 'weekend_open_time'] }}"
-        sequence:
-          - condition: template
-            value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
-          - condition: state
-            entity_id: !input cover_entity
-            state: "closed"
-          - action: cover.open_cover
-            target:
-              entity_id: !input cover_entity
-      - conditions:
-          - condition: template
-            value_template: >-
-              {% set next_setting = as_datetime(state_attr('sun.sun', 'next_setting'), none) %}
-              {{ (trigger.id == 'close_time'
-                   and (not close_at_sunset or next_setting is none
-                        or as_local(next_setting).date() == now().date()))
-                 or (trigger.id == 'sunset' and now() < today_at(close_time)) }}
-        sequence:
-          # Keep the close pending if the window is open when it is due.
-          - if:
-              - condition: template
-                value_template: "{{ window_entity != '' and is_state(window_entity, 'on') }}"
-            then:
-              - wait_template: "{{ is_state(window_entity, 'off') }}"
-          - condition: state
-            entity_id: !input killswitch
-            state: "on"
-            match: all
-          - condition: template
-            value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
-          - condition: and
-            conditions: !input close_conditions
-          - action: cover.close_cover
-            target:
-              entity_id: !input cover_entity
-      # Reconcile the current period after startup or enabling.
-      - conditions:
-          - condition: template
-            value_template: "{{ trigger.id in ['enabled', 'startup'] }}"
-        sequence:
-          - condition: template
-            value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
-          - variables:
-              should_open: >-
-                {% set opening_time = weekend_open_time if now().weekday() >= 5 else open_time %}
-                {% set next_setting = as_datetime(state_attr('sun.sun', 'next_setting'), none) %}
-                {{ now() >= today_at(opening_time)
-                   and now() < today_at(close_time)
-                   and (not close_at_sunset or next_setting is none
-                        or as_local(next_setting).date() == now().date()) }}
-          - choose:
-              - conditions: "{{ should_open }}"
-                sequence:
-                  - condition: state
-                    entity_id: !input cover_entity
-                    state: "closed"
-                  - action: cover.open_cover
-                    target:
-                      entity_id: !input cover_entity
-            default:
+          - sequence: &close_shutter
+              - condition: state
+                entity_id: !input killswitch
+                state: "on"
+                match: all
               - condition: and
                 conditions: !input close_conditions
+              - condition: template
+                value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
               - action: cover.close_cover
                 target:
                   entity_id: !input cover_entity
+      - conditions: >-
+          {{ trigger.id in ['open_time', 'weekend_open_time']
+             or (trigger.id in ['enabled', 'startup'] and not overnight) }}
+        sequence:
+          - condition: template
+            value_template: "{{ window_entity == '' or is_state(window_entity, 'off') }}"
+          - condition: state
+            entity_id: !input cover_entity
+            state: "closed"
+          - action: cover.open_cover
+            target:
+              entity_id: !input cover_entity
+      - conditions: >-
+          {{ trigger.id in ['window_closed', 'sunset', 'close_time']
+             or (trigger.id in ['enabled', 'startup'] and overnight) }}
+        sequence: *close_shutter
 
-mode: parallel
-max: 10
+mode: restart
